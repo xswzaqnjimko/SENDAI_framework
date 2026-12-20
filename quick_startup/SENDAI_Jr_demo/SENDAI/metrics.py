@@ -73,6 +73,38 @@ def compute_morans_i(data_2d):
     if ss < 1e-10:
         return 0.0
     
+    if type(z_dev) is np.ndarray and z_dev.dtype in (np.float32, np.float64) and np.isfinite(ss):
+        # Block the products to keep memory bounded, but accumulate the same
+        # directed neighbor products in the same order as the scalar loops.
+        # NumPy 1.x and 2.x promote the initial Python float differently.
+        sum_dtype = np.asarray(0.0 + z_dev.dtype.type(0)).dtype
+        dev = z_dev.reshape(H, W)
+        block_rows = 32
+        buffer = np.zeros(1 + min(H, block_rows) * W * 8, dtype=sum_dtype)
+        offsets = [(di, dj) for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj]
+
+        for start in range(0, H, block_rows):
+            stop = min(start + block_rows, H)
+            block = buffer[:1 + (stop - start) * W * 8]
+            products = block[1:].reshape(stop - start, W, 8)
+            products.fill(0)
+            for k, (di, dj) in enumerate(offsets):
+                lo = max(start, -di)
+                hi = min(stop, H - di)
+                left = max(0, -dj)
+                right = min(W, W - dj)
+                np.multiply(
+                    dev[lo:hi, left:right],
+                    dev[lo + di:hi + di, left + dj:right + dj],
+                    dtype=z_dev.dtype,
+                    out=products[lo - start:hi - start, left:right, k],
+                )
+            np.add.accumulate(block, out=block)
+            buffer[0] = block[-1]
+
+        edges = (H - 1) * W + H * (W - 1) + 2 * (H - 1) * (W - 1)
+        return (N / float(2 * edges)) * (buffer[0] / ss)
+
     weighted_sum = 0.0
     total_weights = 0.0
     
